@@ -1,13 +1,20 @@
-# Backcountry test firmware
+# Backcountry trip firmware
 
-Both images compiled successfully and have an empty group roster. They are ready
-for boot, pairing, radio, and GPS smoke tests. Hardware behavior still needs
-bench validation.
+Use one image per board model. To start a trip, create and share a private
+channel named exactly `Backcountry` through the stock Meshtastic app. Use a
+fresh random key and matching region, modem preset, and frequency settings
+across all radios. Leave the radios in range together for discovery, then send
+a test direct message each way before setting out.
 
-| Hardware | Image | Build target | Source commit |
-| --- | --- | --- | --- |
-| LilyGO T-Beam v1.0, ESP32 + SX127x | [Factory BIN](tbeam-backcountry-unconfigured.factory.bin) | `tbeam-backcountry` | `60fb294758df8056d0a2a65d9515eac6beac70b4` |
-| RAKwireless RAK4631 WisBlock | [UF2](rak4631-backcountry-unconfigured.uf2) | `rak4631-backcountry` | `8150da06c16d429ba3dc2849c06dd1b653878eec` |
+| Hardware | Image | PlatformIO target |
+| --- | --- | --- |
+| LilyGO T-Beam v1.0, ESP32 + SX127x | [Factory BIN](tbeam-backcountry-unconfigured.factory.bin) | `tbeam-backcountry` |
+| RAKwireless RAK4631 WisBlock | [UF2](rak4631-backcountry-unconfigured.uf2) | `rak4631-backcountry` |
+
+Both files are built from source commit `817797c29`. The filename suffix
+`unconfigured` means the images ship without a shared trip key. Configure that
+in the stock app after flashing. Test results cover compilation and the host
+outbox suite. Bench validation still requires the radios.
 
 ### LilyGO T-Beam v1.0
 
@@ -20,14 +27,14 @@ esptool --chip esp32 --port PORT write_flash 0x0 tbeam-backcountry-unconfigured.
 
 ### RAK4631 WisBlock
 
-Confirm that the core module is labeled **RAK4631**. With a Meshtastic-compatible
+Confirm that the core is labeled **RAK4631**. With a Meshtastic-compatible
 UF2 bootloader, connect by USB, double-press Reset, and copy the UF2 to the
-bootloader drive. The board should reboot after the copy. GPS reporting requires
-a compatible GPS module, such as the RAK12500.
+bootloader drive. The board should reboot after the copy. Peer discovery works
+without GPS. Position reporting needs a compatible GPS module, such as the
+RAK12500.
 
-### Checksums and group tests
+### Verification and trip setup
 
-Check the downloads with `sha256sum -c SHA256SUMS`. For queued DM testing,
-enter the same group node IDs in `src/backcountry/Roster.h` and rebuild each
-target. See [BACKCOUNTRY.md](../BACKCOUNTRY.md) for build instructions and the
+Check the downloads with `sha256sum -c SHA256SUMS`. See
+[BACKCOUNTRY.md](../BACKCOUNTRY.md) for setup, expected queue behavior and the
 bench procedure.
