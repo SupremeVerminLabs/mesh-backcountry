@@ -67,3 +67,22 @@ Outbox eligibility is scoped to phone-originated, decoded TEXT_MESSAGE_APP DMs b
 | Adaptive reporting | Reuse smart-position motion and threshold logic once position freshness and scheduling behavior are measured. |
 | App delivery status | Add capability discovery and explicit queue, expiry and destination delivery events. Requires compatible phone changes or negotiated extensions. |
 | Additional boards | Evaluate GPS acquisition, power and sleep, RAM, radio drivers and build coverage for each target. |
+
+## RAK4631 WisBlock test build
+
+The separate `rak4631-backcountry` target inherits upstream's `rak4631` support.
+Check the core module label before flashing. GPS reporting requires a supported
+WisBlock GPS module, such as the RAK12500. Build with:
+
+```sh
+pio run -e rak4631-backcountry
+```
+
+Use `.pio/build/rak4631-backcountry/firmware.uf2` with the Meshtastic-compatible
+UF2 bootloader. Connect a data-capable USB cable, double-press reset, and copy
+the UF2 to the bootloader drive. The board should reboot after the copy.
+With an empty roster, use this image for boot, pairing, radio and GPS checks.
+For outbox tests, fill in the same roster on both boards and rebuild each target.
+
+This target has the same hardware validation matrix as the T-Beam and requires
+separate bench results, including GPS detection and behavior across radio restart.

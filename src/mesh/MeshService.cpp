@@ -25,10 +25,10 @@
 #include "backcountry/Outbox.h"
 #include "backcountry/Roster.h"
 #include "airtime.h"
-#include <mutex>
+#include "concurrency/LockGuard.h"
 
 static backcountry::Outbox<meshtastic_MeshPacket> backcountryOutbox(backcountryRoster);
-static std::mutex backcountryMutex;
+static concurrency::Lock backcountryMutex;
 
 void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing)
 {
@@ -36,7 +36,7 @@ void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const 
         packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag || packet.from == nodeDB->getNodeNum())
         return;
 
-    const std::lock_guard<std::mutex> lock(backcountryMutex);
+    const concurrency::LockGuard lock(&backcountryMutex);
     if (packet.hop_start == packet.hop_limit && backcountryOutbox.heard(packet.from, millis()))
         LOG_INFO("Backcountry heard %08x", packet.from);
 
@@ -148,7 +148,7 @@ void MeshService::loop()
     bool ready = false;
     const bool canSend = airTime && airTime->isTxAllowedChannelUtil(true) && router->getQueueStatus().free > 0;
     {
-        const std::lock_guard<std::mutex> lock(backcountryMutex);
+        const concurrency::LockGuard lock(&backcountryMutex);
         ready = backcountryOutbox.retry(millis(), retry, canSend, [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
     }
     if (ready) {
@@ -238,7 +238,7 @@ void MeshService::handleToRadio(meshtastic_MeshPacket &p)
         p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && backcountryOutbox.member(p.to) &&
         backcountryOutbox.member(nodeDB->getNodeNum())) {
         p.want_ack = true;
-        const std::lock_guard<std::mutex> lock(backcountryMutex);
+        const concurrency::LockGuard lock(&backcountryMutex);
         const auto result = backcountryOutbox.add(p, millis());
         using Admission = backcountry::Outbox<meshtastic_MeshPacket>::Admission;
         if (result != Admission::Added) {
