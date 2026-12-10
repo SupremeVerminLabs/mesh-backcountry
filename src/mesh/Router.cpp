@@ -738,6 +738,12 @@ void Router::handleReceived(meshtastic_MeshPacket *p, RxSource src)
     // call modules here
     // If this could be a spoofed packet, don't let the modules see it.
     if (!skipHandle) {
+#if BACKCOUNTRY_POC
+        if (decodedState == DecodeState::DECODE_SUCCESS && p->pki_encrypted && isToUs(p) &&
+            p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA &&
+            p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP)
+            markReceivedText(*p);
+#endif
         MeshModule::callModules(*p, src);
 
 #if !MESHTASTIC_EXCLUDE_MQTT
