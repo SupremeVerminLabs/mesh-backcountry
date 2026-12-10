@@ -280,6 +280,14 @@ meshtastic_MeshPacket *PositionModule::allocPositionPacket()
 
 meshtastic_MeshPacket *PositionModule::allocReply()
 {
+#if BACKCOUNTRY_POC
+    const int tripChannel = service->getBackcountryChannel();
+    if (tripChannel >= 0 && (!currentRequest || currentRequest->channel != tripChannel || !gps ||
+                            !gpsStatus || !gpsStatus->getHasLock() || config.position.fixed_position)) {
+        ignoreRequest = true;
+        return nullptr;
+    }
+#endif
     if (config.device.role != meshtastic_Config_DeviceConfig_Role_LOST_AND_FOUND && lastSentReply &&
         Throttle::isWithinTimespanMs(lastSentReply, 3 * 60 * 1000)) {
         LOG_DEBUG("Skip Position reply since we sent a reply <3min ago");
@@ -332,6 +340,16 @@ meshtastic_MeshPacket *PositionModule::allocAtakPli()
 
 void PositionModule::sendOurPosition()
 {
+#if BACKCOUNTRY_POC
+    const int tripChannel = service->getBackcountryChannel();
+    if (tripChannel >= 0) {
+        const auto &settings = channels.getByIndex(tripChannel).settings;
+        if (settings.has_module_settings && settings.module_settings.position_precision != 0 &&
+            gps && gpsStatus && gpsStatus->getHasLock() && !config.position.fixed_position)
+            sendOurPosition(NODENUM_BROADCAST, false, tripChannel);
+        return;
+    }
+#endif
     bool requestReplies = currentGeneration != radioGeneration;
     currentGeneration = radioGeneration;
 
@@ -410,13 +428,17 @@ int32_t PositionModule::runOnce()
 
     // We limit our GPS broadcasts to a max rate
     uint32_t now = millis();
-#if BACKCOUNTRY_POC
-    if (!gps || !gpsStatus || !gpsStatus->getHasLock() || config.position.fixed_position)
-        return RUNONCE_INTERVAL;
-    constexpr uint32_t intervalMs = 60000;
-#else
     uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(config.position.position_broadcast_secs,
                                                                   default_broadcast_interval_secs, numOnlineNodes);
+#if BACKCOUNTRY_POC
+    const bool tripActive = service->getBackcountryChannel() >= 0;
+    if (tripActive) {
+        if (!gps || !gpsStatus || !gpsStatus->getHasLock() || config.position.fixed_position)
+            return RUNONCE_INTERVAL;
+        intervalMs = 60000;
+    }
+#else
+    constexpr bool tripActive = false;
 #endif
     uint32_t msSinceLastSend = now - lastGpsSend;
     // Only send packets if the channel util. is less than 25% utilized or we're a tracker with less than 40% utilized.
@@ -437,7 +459,7 @@ int32_t PositionModule::runOnce()
                 sendLostAndFoundText();
             }
         }
-    } else if (!BACKCOUNTRY_POC && config.position.position_broadcast_smart_enabled) {
+    } else if (!tripActive && config.position.position_broadcast_smart_enabled) {
         const meshtastic_NodeInfoLite *node2 = service->refreshLocalMeshNode(); // should guarantee there is now a position
 
         if (nodeDB->hasValidPosition(node2)) {
@@ -499,8 +521,9 @@ struct SmartPosition PositionModule::getDistanceTraveledSinceLastSend(meshtastic
 void PositionModule::handleNewPosition()
 {
 #if BACKCOUNTRY_POC
-    return; // Scheduled position sends are handled in runOnce.
-#else
+    if (service->getBackcountryChannel() >= 0)
+        return; // Scheduled trip position sends are handled in runOnce.
+#endif
     meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
     const meshtastic_NodeInfoLite *node2 = service->refreshLocalMeshNode(); // should guarantee there is now a position
     // We limit our GPS broadcasts to a max rate
@@ -521,7 +544,6 @@ void PositionModule::handleNewPosition()
             lastGpsLongitude = node->position.longitude_i;
         }
     }
-#endif
 }
 
 #endif

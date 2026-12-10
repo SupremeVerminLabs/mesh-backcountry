@@ -21,6 +21,7 @@ class PacketHistory
         uint8_t next_hop;                 // The next hop asked for this packet
         uint8_t hop_limit;                // bit 0-2: Highest hop limit observed for this packet,
                                           // bit 3-5: our hop limit when we first transmitted it
+                                          // bit 6: a PKI text was decoded for this radio (Backcountry)
         uint8_t relayed_by[NUM_RELAYERS]; // Array of nodes that relayed this packet
     };                                    // 4B + 4B + 4B + 1B + 1B + 6B = 20B
 
@@ -72,6 +73,11 @@ class PacketHistory
 
     // Remove a relayer from the list of relayers of a packet in the history given an ID and sender
     void removeRelayer(const uint8_t relayer, const uint32_t id, const NodeNum sender);
+
+#if BACKCOUNTRY_POC
+    void markReceivedText(const meshtastic_MeshPacket &packet);
+    bool receivedText(const meshtastic_MeshPacket &packet);
+#endif
 
     // To check if the PacketHistory was initialized correctly by constructor
     bool initOk(void) { return recentPackets != NULL && recentPacketsCapacity != 0; }

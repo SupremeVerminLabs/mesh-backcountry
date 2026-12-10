@@ -11,11 +11,34 @@ template <typename Packet> class Outbox
     static constexpr uint32_t lifetimeMs = 1800000;
     static constexpr unsigned capacity = 8;
     enum class Admission { Added, Duplicate, Full };
+    enum class Discovery { Joined, Known, Full, Invalid };
 
-    explicit Outbox(const uint32_t (&roster)[5])
+    Discovery discover(uint32_t id, uint32_t now)
     {
-        for (unsigned i = 0; i < 5; ++i)
-            peers[i].id = roster[i];
+        if (id == 0)
+            return Discovery::Invalid;
+        if (member(id)) {
+            heard(id, now);
+            return Discovery::Known;
+        }
+        for (auto &entry : peers) {
+            if (entry.id == 0) {
+                entry.id = id;
+                entry.last = now;
+                entry.heard = true;
+                return Discovery::Joined;
+            }
+        }
+        return Discovery::Full;
+    }
+
+    void clear()
+    {
+        for (auto &entry : peers)
+            entry = Peer{};
+        for (auto &slot : slots)
+            slot.active = false;
+        lastRetry = 0;
     }
 
     bool member(uint32_t id) const { return peer(id) != nullptr; }
@@ -114,7 +137,7 @@ template <typename Packet> class Outbox
         return nullptr;
     }
 
-    Peer peers[5]{};
+    Peer peers[4]{}; // Four peers plus this radio.
     Slot slots[capacity]{};
     uint32_t lastRetry = 0;
 };

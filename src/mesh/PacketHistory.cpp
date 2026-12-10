@@ -13,6 +13,10 @@
 
 #define RECENT_WARN_AGE (10 * 60 * 1000L) // Warn if the packet that gets removed was more recent than 10 min
 
+#if BACKCOUNTRY_POC
+static constexpr uint8_t receivedTextMask = 0x40;
+#endif
+
 #define VERBOSE_PACKET_HISTORY 0     // Set to 1 for verbose logging, 2 for heavy debugging
 #define PACKET_HISTORY_TRACE_AGING 1 // Set to 1 to enable logging of the age of re/used history slots
 
@@ -90,9 +94,13 @@ bool PacketHistory::wasSeenRecently(const meshtastic_MeshPacket *p, bool withUpd
     bool seenRecently = (found != NULL);        // If found -> the packet was seen recently
 
     // Check for hop_limit upgrade scenario
-    if (seenRecently && wasUpgraded && found->hop_limit < p->hop_limit) {
-        LOG_DEBUG("Packet History - Hop limit upgrade: packet 0x%08x from hop_limit=%d to hop_limit=%d", p->id, found->hop_limit,
-                  p->hop_limit);
+    uint8_t previousHopState = found ? found->hop_limit : 0;
+#if BACKCOUNTRY_POC
+    previousHopState &= ~receivedTextMask;
+#endif
+    if (seenRecently && wasUpgraded && previousHopState < p->hop_limit) {
+        LOG_DEBUG("Packet History - Hop limit upgrade: packet 0x%08x from hop_limit=%d to hop_limit=%d", p->id,
+                  previousHopState, p->hop_limit);
         *wasUpgraded = true;
     } else if (wasUpgraded) {
         *wasUpgraded = false; // Initialize to false if not an upgrade
@@ -135,6 +143,9 @@ bool PacketHistory::wasSeenRecently(const meshtastic_MeshPacket *p, bool withUpd
 
     if (withUpdate) {
         if (found != NULL) {
+#if BACKCOUNTRY_POC
+            r.hop_limit |= found->hop_limit & receivedTextMask;
+#endif
 #if VERBOSE_PACKET_HISTORY
             LOG_DEBUG("Packet History - Was Seen Recently: s=%08x id=%08x nh=%02x rby=%02x %02x %02x age=%d wUpd BEFORE",
                       found->sender, found->id, found->next_hop, found->relayed_by[0], found->relayed_by[1], found->relayed_by[2],
@@ -458,3 +469,16 @@ inline void PacketHistory::setOurTxHopLimit(PacketRecord &r, uint8_t hopLimit)
 {
     r.hop_limit = (r.hop_limit & ~HOP_LIMIT_OUR_TX_MASK) | ((hopLimit << HOP_LIMIT_OUR_TX_SHIFT) & HOP_LIMIT_OUR_TX_MASK);
 }
+#if BACKCOUNTRY_POC
+void PacketHistory::markReceivedText(const meshtastic_MeshPacket &packet)
+{
+    if (auto *record = find(packet.from, packet.id))
+        record->hop_limit |= receivedTextMask;
+}
+
+bool PacketHistory::receivedText(const meshtastic_MeshPacket &packet)
+{
+    const auto *record = find(packet.from, packet.id);
+    return record && (record->hop_limit & receivedTextMask);
+}
+#endif

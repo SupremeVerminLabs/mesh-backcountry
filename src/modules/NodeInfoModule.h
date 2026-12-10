@@ -23,6 +23,10 @@ class NodeInfoModule : public ProtobufModule<meshtastic_User>, private concurren
     void sendOurNodeInfo(NodeNum dest = NODENUM_BROADCAST, bool wantReplies = false, uint8_t channel = 0,
                          bool _shorterTimeout = false);
 
+#if BACKCOUNTRY_POC
+    void sendBackcountryPresence(uint8_t channel);
+#endif
+
   protected:
     /** Called to handle a particular incoming message
 

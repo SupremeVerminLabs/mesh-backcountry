@@ -23,28 +23,160 @@
 
 #if BACKCOUNTRY_POC
 #include "backcountry/Outbox.h"
-#include "backcountry/Roster.h"
+#include "backcountry/TripChannel.h"
 #include "airtime.h"
 #include "concurrency/LockGuard.h"
 
-static backcountry::Outbox<meshtastic_MeshPacket> backcountryOutbox(backcountryRoster);
-static concurrency::Lock backcountryMutex;
+namespace
+{
+using BackcountryOutbox = backcountry::Outbox<meshtastic_MeshPacket>;
+BackcountryOutbox backcountryOutbox;
+concurrency::Lock backcountryMutex;
+backcountry::TripChannel tripChannel;
+uint32_t nextPresence;
+bool groupFullLogged;
+
+backcountry::TripChannel findTripChannel()
+{
+    backcountry::TripChannel result;
+    for (ChannelIndex i = 0; i < channels.getNumChannels(); ++i) {
+        const auto &channel = channels.getByIndex(i);
+        if (channel.role == meshtastic_Channel_Role_DISABLED || !channel.has_settings ||
+            strcmp(channel.settings.name, "Backcountry") != 0)
+            continue;
+
+        const auto &key = channel.settings.psk;
+        if (result.index >= 0 || !backcountry::isExplicitKey(key.bytes, key.size) ||
+            (key.size == sizeof(defaultpsk) && memcmp(key.bytes, defaultpsk, key.size) == 0) ||
+            (key.size == sizeof(eventpsk) && memcmp(key.bytes, eventpsk, key.size) == 0))
+            return {};
+
+        result.index = i;
+        result.keySize = key.size;
+        memcpy(result.key, key.bytes, key.size);
+    }
+    return result;
+}
+
+// Call with backcountryMutex held. A channel slot can be reused for a different trip.
+void refreshTripChannel(uint32_t now)
+{
+    const auto configured = findTripChannel();
+    if (configured == tripChannel)
+        return;
+
+    tripChannel = configured;
+    backcountryOutbox.clear();
+    groupFullLogged = false;
+    nextPresence = now + random(2000L, 12000L);
+    if (tripChannel.index >= 0)
+        LOG_INFO("Backcountry channel active in slot %d", tripChannel.index);
+    else
+        LOG_INFO("Backcountry channel inactive");
+}
+
+bool isRemoteLoRa(const meshtastic_MeshPacket &packet)
+{
+    return packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA &&
+           !packet.via_mqtt && packet.from != 0 && packet.from != nodeDB->getNodeNum() &&
+           packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag;
+}
+} // namespace
+
+int MeshService::getBackcountryChannel()
+{
+    const concurrency::LockGuard lock(&backcountryMutex);
+    refreshTripChannel(millis());
+    return tripChannel.index;
+}
+
+bool MeshService::isBackcountryPeer(NodeNum id)
+{
+    const concurrency::LockGuard lock(&backcountryMutex);
+    refreshTripChannel(millis());
+    return backcountryOutbox.member(id);
+}
+
+void MeshService::discoverBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_User &user)
+{
+    if (!isRemoteLoRa(packet) || !isBroadcast(packet.to) || packet.pki_encrypted ||
+        packet.hop_start != packet.hop_limit || user.public_key.size != 32)
+        return;
+
+    const auto *node = nodeDB->getMeshNode(packet.from);
+    if (!node || node->user.public_key.size != user.public_key.size ||
+        memcmp(node->user.public_key.bytes, user.public_key.bytes, user.public_key.size) != 0)
+        return;
+
+    const uint32_t now = millis();
+    const concurrency::LockGuard lock(&backcountryMutex);
+    refreshTripChannel(now);
+    if (tripChannel.index < 0 || packet.channel != tripChannel.index)
+        return;
+
+    const auto discovery = backcountryOutbox.discover(packet.from, now);
+    if (discovery == BackcountryOutbox::Discovery::Joined) {
+        LOG_INFO("Backcountry discovered %08x", packet.from);
+    } else if (discovery == BackcountryOutbox::Discovery::Full && !groupFullLogged) {
+        groupFullLogged = true;
+        LOG_WARN("Backcountry group full (limit five radios)");
+    }
+}
 
 void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing)
 {
-    if (packet.transport_mechanism != meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA ||
-        packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag || packet.from == nodeDB->getNodeNum())
+    if (!isRemoteLoRa(packet))
         return;
 
+    const uint32_t now = millis();
     const concurrency::LockGuard lock(&backcountryMutex);
-    if (packet.hop_start == packet.hop_limit && backcountryOutbox.heard(packet.from, millis()))
+    refreshTripChannel(now);
+    if (tripChannel.index < 0)
+        return;
+
+    const bool direct = packet.hop_start == packet.hop_limit;
+    const bool groupTraffic = !packet.pki_encrypted && packet.channel == tripChannel.index;
+    const bool privateDm = packet.pki_encrypted && packet.to == nodeDB->getNodeNum();
+    if (direct && (groupTraffic || privateDm) && backcountryOutbox.heard(packet.from, now))
         LOG_INFO("Backcountry heard %08x", packet.from);
 
     if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP &&
-        routing && routing->error_reason == meshtastic_Routing_Error_NONE &&
+        routing && routing->which_variant == meshtastic_Routing_error_reason_tag &&
+        routing->error_reason == meshtastic_Routing_Error_NONE &&
         backcountryOutbox.acknowledge(packet.from, packet.decoded.request_id))
         LOG_INFO("Backcountry delivered %08x by ACK from %08x", packet.decoded.request_id, packet.from);
 }
+
+void MeshService::pollBackcountry(uint32_t now)
+{
+    meshtastic_MeshPacket retry{};
+    bool ready = false;
+    int presenceChannel = -1;
+    {
+        const concurrency::LockGuard lock(&backcountryMutex);
+        refreshTripChannel(now);
+        if (tripChannel.index >= 0) {
+            const bool canSend = airTime && router->getQueueStatus().free > 0 &&
+                                 airTime->isTxAllowedChannelUtil(true);
+            ready = backcountryOutbox.retry(now, retry, canSend,
+                                           [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
+            if (!ready && canSend && nodeInfoModule && static_cast<int32_t>(now - nextPresence) >= 0) {
+                // Check duty-cycle allowance on the beacon schedule, rather than logging on each loop iteration.
+                const bool allowed = airTime->isTxAllowedAirUtil();
+                nextPresence = now + (allowed ? random(65000L, 85001L) : 5000);
+                if (allowed)
+                    presenceChannel = tripChannel.index;
+            }
+        }
+    }
+    if (ready) {
+        LOG_INFO("Backcountry retry %08x to %08x", retry.id, retry.to);
+        sendToMesh(packetPool.allocCopy(retry), RX_SRC_USER);
+    } else if (presenceChannel >= 0) {
+        nodeInfoModule->sendBackcountryPresence(presenceChannel);
+    }
+}
+
 #endif
 
 #if ARCH_PORTDUINO
@@ -144,16 +276,12 @@ int MeshService::handleFromRadio(const meshtastic_MeshPacket *mp)
 void MeshService::loop()
 {
 #if BACKCOUNTRY_POC
-    meshtastic_MeshPacket retry{};
-    bool ready = false;
-    const bool canSend = airTime && airTime->isTxAllowedChannelUtil(true) && router->getQueueStatus().free > 0;
-    {
-        const concurrency::LockGuard lock(&backcountryMutex);
-        ready = backcountryOutbox.retry(millis(), retry, canSend, [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
-    }
-    if (ready) {
-        LOG_INFO("Backcountry retry %08x to %08x", retry.id, retry.to);
-        sendToMesh(packetPool.allocCopy(retry), RX_SRC_USER);
+    // The service loop runs much faster than either radio schedule.
+    static uint32_t lastPoll;
+    const uint32_t now = millis();
+    if (now - lastPoll >= 1000) {
+        lastPoll = now;
+        pollBackcountry(now);
     }
 #endif
     if (lastQueueStatus.free == 0) { // check if there is now free space in TX queue
@@ -235,20 +363,23 @@ void MeshService::handleToRadio(meshtastic_MeshPacket &p)
 
 #if BACKCOUNTRY_POC
     if (p.to != nodeDB->getNodeNum() && p.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
-        p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && backcountryOutbox.member(p.to) &&
-        backcountryOutbox.member(nodeDB->getNodeNum())) {
-        p.want_ack = true;
+        p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
+        const uint32_t now = millis();
         const concurrency::LockGuard lock(&backcountryMutex);
-        const auto result = backcountryOutbox.add(p, millis());
-        using Admission = backcountry::Outbox<meshtastic_MeshPacket>::Admission;
-        if (result != Admission::Added) {
-            const bool full = result == Admission::Full;
-            if (full)
-                LOG_WARN("Backcountry queue full, rejected %08x", p.id);
-            sendQueueStatusToPhone(router->getQueueStatus(), full ? ERRNO_UNKNOWN : ERRNO_OK, p.id);
-            return;
+        refreshTripChannel(now);
+        if (backcountryOutbox.member(p.to)) {
+            p.want_ack = true;
+            p.pki_encrypted = true;
+            const auto result = backcountryOutbox.add(p, now);
+            if (result != BackcountryOutbox::Admission::Added) {
+                const bool full = result == BackcountryOutbox::Admission::Full;
+                if (full)
+                    LOG_WARN("Backcountry queue full, rejected %08x", p.id);
+                sendQueueStatusToPhone(router->getQueueStatus(), full ? ERRNO_UNKNOWN : ERRNO_OK, p.id);
+                return;
+            }
+            LOG_INFO("Backcountry retained %08x to %08x", p.id, p.to);
         }
-        LOG_INFO("Backcountry retained %08x to %08x", p.id, p.to);
     }
 #endif
 

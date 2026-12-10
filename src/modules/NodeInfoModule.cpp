@@ -27,6 +27,9 @@ bool NodeInfoModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, mes
     snprintf(p.id, sizeof(p.id), "!%08x", getFrom(&mp));
 
     bool hasChanged = nodeDB->updateUser(getFrom(&mp), p, mp.channel);
+#if BACKCOUNTRY_POC
+    service->discoverBackcountry(mp, p);
+#endif
 
     bool wasBroadcast = isBroadcast(mp.to);
 
@@ -86,6 +89,21 @@ void NodeInfoModule::sendOurNodeInfo(NodeNum dest, bool wantReplies, uint8_t cha
         shorterTimeout = false;
     }
 }
+
+#if BACKCOUNTRY_POC
+void NodeInfoModule::sendBackcountryPresence(uint8_t channel)
+{
+    if (owner.is_licensed || owner.public_key.size != 32 ||
+        config.device.role == meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN)
+        return;
+
+    auto *packet = allocDataProtobuf(owner);
+    packet->channel = channel;
+    packet->hop_limit = 0; // Discover only radios one RF hop away.
+    packet->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
+    service->sendToMesh(packet);
+}
+#endif
 
 meshtastic_MeshPacket *NodeInfoModule::allocReply()
 {

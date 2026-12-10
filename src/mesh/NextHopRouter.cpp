@@ -1,8 +1,6 @@
 #include "NextHopRouter.h"
 #if BACKCOUNTRY_POC
-#include "backcountry/Roster.h"
-#include <algorithm>
-#include <iterator>
+#include "MeshService.h"
 #endif
 #include "MeshTypes.h"
 #include "meshUtils.h"
@@ -60,6 +58,24 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
             stopRetransmission(p->from, p->id);
         }
 
+#if BACKCOUNTRY_POC
+        if (isToUs(p) && p->want_ack && p->transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA &&
+            service->isBackcountryPeer(p->from)) {
+            auto decoded = *p;
+            if (perhapsDecode(&decoded) != DECODE_SUCCESS)
+                return true;
+            if (decoded.pki_encrypted && decoded.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
+                // A first attempt can reach the receiver before the sender's key does. Let the first
+                // successfully decoded retry reach the app even if its packet ID is already in history.
+                if (!receivedText(*p))
+                    return false;
+                if (p->hop_start > 0 && p->hop_start == p->hop_limit)
+                    sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, decoded.channel, 0);
+                return true;
+            }
+        }
+#endif
+
         // If it was a fallback to flooding, try to relay again
         if (wasFallback) {
             LOG_INFO("Fallback to flooding from relay_node=0x%x", p->relay_node);
@@ -75,20 +91,6 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
                 if (!findInTxQueue(p->from, p->id)) {
                     reprocessPacket(p);
                     if (!perhapsRebroadcast(p) && isToUs(p) && p->want_ack) {
-#if BACKCOUNTRY_POC
-                        const auto inRoster = [](NodeNum id) {
-                            return std::find(std::begin(backcountryRoster), std::end(backcountryRoster), id) !=
-                                   std::end(backcountryRoster);
-                        };
-                        // Upstream filters duplicates before decoding. For roster traffic, verify the repeat
-                        // can be decoded before sending a success ACK, and use its resolved channel index.
-                        if (inRoster(p->from) && inRoster(p->to)) {
-                            auto decoded = *p;
-                            if (perhapsDecode(&decoded) == DECODE_SUCCESS)
-                                sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, decoded.channel, 0);
-                            return true;
-                        }
-#endif
                         sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0);
                     }
                 }
