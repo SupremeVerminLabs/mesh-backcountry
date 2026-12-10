@@ -190,6 +190,12 @@ class MeshService
 
     uint32_t GetTimeSinceMeshPacket(const meshtastic_MeshPacket *mp);
 
+#if BACKCOUNTRY_POC
+    int getBackcountryChannel();
+    bool isBackcountryPeer(NodeNum id);
+    void discoverBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_User &user);
+#endif
+
   private:
 #if HAS_GPS
     /// Called when our gps position has changed - updates nodedb and sends Location message out into the mesh
@@ -199,9 +205,6 @@ class MeshService
     /// Handle a packet that just arrived from the radio.  This method does _not_ free the provided packet.  If it
     /// needs to keep the packet around it makes a copy
 #if BACKCOUNTRY_POC
-    int getBackcountryChannel();
-    bool isBackcountryPeer(NodeNum id);
-    void discoverBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_User &user);
     void observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing);
     void pollBackcountry(uint32_t now);
 #endif
