@@ -198,6 +198,9 @@ class MeshService
 #endif
     /// Handle a packet that just arrived from the radio.  This method does _not_ free the provided packet.  If it
     /// needs to keep the packet around it makes a copy
+#if BACKCOUNTRY_POC
+    void observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing);
+#endif
     int handleFromRadio(const meshtastic_MeshPacket *p);
     friend class RoutingModule;
 };

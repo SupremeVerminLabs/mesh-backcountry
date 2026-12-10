@@ -21,6 +21,32 @@
 #include <assert.h>
 #include <string>
 
+#if BACKCOUNTRY_POC
+#include "backcountry/Outbox.h"
+#include "backcountry/Roster.h"
+#include "airtime.h"
+#include <mutex>
+
+static backcountry::Outbox<meshtastic_MeshPacket> backcountryOutbox(backcountryRoster);
+static std::mutex backcountryMutex;
+
+void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing)
+{
+    if (packet.transport_mechanism != meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA ||
+        packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag || packet.from == nodeDB->getNodeNum())
+        return;
+
+    const std::lock_guard<std::mutex> lock(backcountryMutex);
+    if (packet.hop_start == packet.hop_limit && backcountryOutbox.heard(packet.from, millis()))
+        LOG_INFO("Backcountry heard %08x", packet.from);
+
+    if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP &&
+        routing && routing->error_reason == meshtastic_Routing_Error_NONE &&
+        backcountryOutbox.acknowledge(packet.from, packet.decoded.request_id))
+        LOG_INFO("Backcountry delivered %08x by ACK from %08x", packet.decoded.request_id, packet.from);
+}
+#endif
+
 #if ARCH_PORTDUINO
 #include "PortduinoGlue.h"
 #endif
@@ -117,6 +143,19 @@ int MeshService::handleFromRadio(const meshtastic_MeshPacket *mp)
 /// Do idle processing (mostly processing messages which have been queued from the radio)
 void MeshService::loop()
 {
+#if BACKCOUNTRY_POC
+    meshtastic_MeshPacket retry{};
+    bool ready = false;
+    const bool canSend = airTime && airTime->isTxAllowedChannelUtil(true) && router->getQueueStatus().free > 0;
+    {
+        const std::lock_guard<std::mutex> lock(backcountryMutex);
+        ready = backcountryOutbox.retry(millis(), retry, canSend, [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
+    }
+    if (ready) {
+        LOG_INFO("Backcountry retry %08x to %08x", retry.id, retry.to);
+        sendToMesh(packetPool.allocCopy(retry), RX_SRC_USER);
+    }
+#endif
     if (lastQueueStatus.free == 0) { // check if there is now free space in TX queue
         meshtastic_QueueStatus qs = router->getQueueStatus();
         if (qs.free != lastQueueStatus.free)
@@ -193,6 +232,25 @@ void MeshService::handleToRadio(meshtastic_MeshPacket &p)
 
     p.rx_time = getValidTime(RTCQualityFromNet); // Record the time the packet arrived from the phone
                                                  // (so we update our nodedb for the local node)
+
+#if BACKCOUNTRY_POC
+    if (p.to != nodeDB->getNodeNum() && p.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+        p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && backcountryOutbox.member(p.to) &&
+        backcountryOutbox.member(nodeDB->getNodeNum())) {
+        p.want_ack = true;
+        const std::lock_guard<std::mutex> lock(backcountryMutex);
+        const auto result = backcountryOutbox.add(p, millis());
+        using Admission = backcountry::Outbox<meshtastic_MeshPacket>::Admission;
+        if (result != Admission::Added) {
+            const bool full = result == Admission::Full;
+            if (full)
+                LOG_WARN("Backcountry queue full, rejected %08x", p.id);
+            sendQueueStatusToPhone(router->getQueueStatus(), full ? ERRNO_UNKNOWN : ERRNO_OK, p.id);
+            return;
+        }
+        LOG_INFO("Backcountry retained %08x to %08x", p.id, p.to);
+    }
+#endif
 
     // Send the packet into the mesh
     DEBUG_HEAP_BEFORE;

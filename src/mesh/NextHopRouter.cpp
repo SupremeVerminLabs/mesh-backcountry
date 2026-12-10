@@ -1,4 +1,9 @@
 #include "NextHopRouter.h"
+#if BACKCOUNTRY_POC
+#include "backcountry/Roster.h"
+#include <algorithm>
+#include <iterator>
+#endif
 #include "MeshTypes.h"
 #include "meshUtils.h"
 #if !MESHTASTIC_EXCLUDE_TRACEROUTE
@@ -70,6 +75,20 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
                 if (!findInTxQueue(p->from, p->id)) {
                     reprocessPacket(p);
                     if (!perhapsRebroadcast(p) && isToUs(p) && p->want_ack) {
+#if BACKCOUNTRY_POC
+                        const auto inRoster = [](NodeNum id) {
+                            return std::find(std::begin(backcountryRoster), std::end(backcountryRoster), id) !=
+                                   std::end(backcountryRoster);
+                        };
+                        // Upstream filters duplicates before decoding. For roster traffic, verify the repeat
+                        // can be decoded before sending a success ACK, and use its resolved channel index.
+                        if (inRoster(p->from) && inRoster(p->to)) {
+                            auto decoded = *p;
+                            if (perhapsDecode(&decoded) == DECODE_SUCCESS)
+                                sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, decoded.channel, 0);
+                            return true;
+                        }
+#endif
                         sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0);
                     }
                 }

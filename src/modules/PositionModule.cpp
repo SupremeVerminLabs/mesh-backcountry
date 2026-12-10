@@ -1,4 +1,7 @@
 #if !MESHTASTIC_EXCLUDE_GPS
+#ifndef BACKCOUNTRY_POC
+#define BACKCOUNTRY_POC 0
+#endif
 #include "PositionModule.h"
 #include "Default.h"
 #include "GPS.h"
@@ -407,8 +410,14 @@ int32_t PositionModule::runOnce()
 
     // We limit our GPS broadcasts to a max rate
     uint32_t now = millis();
+#if BACKCOUNTRY_POC
+    if (!gps || !gpsStatus || !gpsStatus->getHasLock() || config.position.fixed_position)
+        return RUNONCE_INTERVAL;
+    constexpr uint32_t intervalMs = 60000;
+#else
     uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(config.position.position_broadcast_secs,
                                                                   default_broadcast_interval_secs, numOnlineNodes);
+#endif
     uint32_t msSinceLastSend = now - lastGpsSend;
     // Only send packets if the channel util. is less than 25% utilized or we're a tracker with less than 40% utilized.
     if (!airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_TRACKER &&
@@ -428,7 +437,7 @@ int32_t PositionModule::runOnce()
                 sendLostAndFoundText();
             }
         }
-    } else if (config.position.position_broadcast_smart_enabled) {
+    } else if (!BACKCOUNTRY_POC && config.position.position_broadcast_smart_enabled) {
         const meshtastic_NodeInfoLite *node2 = service->refreshLocalMeshNode(); // should guarantee there is now a position
 
         if (nodeDB->hasValidPosition(node2)) {
@@ -489,6 +498,9 @@ struct SmartPosition PositionModule::getDistanceTraveledSinceLastSend(meshtastic
 
 void PositionModule::handleNewPosition()
 {
+#if BACKCOUNTRY_POC
+    return; // Scheduled position sends are handled in runOnce.
+#else
     meshtastic_NodeInfoLite *node = nodeDB->getMeshNode(nodeDB->getNodeNum());
     const meshtastic_NodeInfoLite *node2 = service->refreshLocalMeshNode(); // should guarantee there is now a position
     // We limit our GPS broadcasts to a max rate
@@ -509,6 +521,7 @@ void PositionModule::handleNewPosition()
             lastGpsLongitude = node->position.longitude_i;
         }
     }
+#endif
 }
 
 #endif
