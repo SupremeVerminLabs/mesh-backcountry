@@ -22,10 +22,11 @@
 #include <string>
 
 #if BACKCOUNTRY_POC
+#include "airtime.h"
 #include "backcountry/Outbox.h"
 #include "backcountry/TripChannel.h"
-#include "airtime.h"
 #include "concurrency/LockGuard.h"
+#include "modules/BackcountryModule.h"
 
 namespace
 {
@@ -77,8 +78,8 @@ void refreshTripChannel(uint32_t now)
 
 bool isRemoteLoRa(const meshtastic_MeshPacket &packet)
 {
-    return packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA &&
-           !packet.via_mqtt && packet.from != 0 && packet.from != nodeDB->getNodeNum() &&
+    return packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA && !packet.via_mqtt &&
+           packet.from != 0 && packet.from != nodeDB->getNodeNum() &&
            packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag;
 }
 } // namespace
@@ -99,8 +100,8 @@ bool MeshService::isBackcountryPeer(NodeNum id)
 
 void MeshService::discoverBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_User &user)
 {
-    if (!isRemoteLoRa(packet) || !isBroadcast(packet.to) || packet.pki_encrypted ||
-        packet.hop_start != packet.hop_limit || user.public_key.size != 32)
+    // Relayed announcements count too, so radios that only meet through a middle vehicle still enroll each other.
+    if (!isRemoteLoRa(packet) || !isBroadcast(packet.to) || packet.pki_encrypted || user.public_key.size != 32)
         return;
 
     const auto *node = nodeDB->getMeshNode(packet.from);
@@ -119,8 +120,38 @@ void MeshService::discoverBackcountry(const meshtastic_MeshPacket &packet, const
         LOG_INFO("Backcountry discovered %08x", packet.from);
     } else if (discovery == BackcountryOutbox::Discovery::Full && !groupFullLogged) {
         groupFullLogged = true;
-        LOG_WARN("Backcountry group full (limit five radios)");
+        LOG_WARN("Backcountry group full (limit %u radios)", BackcountryOutbox::maxPeers + 1);
     }
+}
+
+void MeshService::enrollBackcountryPeer(NodeNum id)
+{
+    if (id == 0 || id == nodeDB->getNodeNum())
+        return;
+    // A digest on the trip channel names a member. DMs to it need its public key, which NodeInfo provides.
+    const auto *node = nodeDB->getMeshNode(id);
+    if (!node || node->user.public_key.size != 32)
+        return;
+
+    const uint32_t now = millis();
+    const concurrency::LockGuard lock(&backcountryMutex);
+    refreshTripChannel(now);
+    if (tripChannel.index < 0 || backcountryOutbox.member(id))
+        return;
+    const auto discovery = backcountryOutbox.discover(id, now);
+    if (discovery == BackcountryOutbox::Discovery::Joined) {
+        LOG_INFO("Backcountry discovered %08x from group digest", id);
+    } else if (discovery == BackcountryOutbox::Discovery::Full && !groupFullLogged) {
+        groupFullLogged = true;
+        LOG_WARN("Backcountry group full (limit %u radios)", BackcountryOutbox::maxPeers + 1);
+    }
+}
+
+bool MeshService::anyBackcountryPeerRecent()
+{
+    const concurrency::LockGuard lock(&backcountryMutex);
+    refreshTripChannel(millis());
+    return tripChannel.index >= 0 && backcountryOutbox.anyRecent(millis());
 }
 
 void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_Routing *routing)
@@ -134,15 +165,19 @@ void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const 
     if (tripChannel.index < 0)
         return;
 
-    const bool direct = packet.hop_start == packet.hop_limit;
+    // Any trip traffic from a member, direct or relayed, shows a path to it exists right now. Held DMs are retried
+    // then; a relay that hears the retry straight from us forwards it again even though it saw the first copy.
     const bool groupTraffic = !packet.pki_encrypted && packet.channel == tripChannel.index;
     const bool privateDm = packet.pki_encrypted && packet.to == nodeDB->getNodeNum();
-    if (direct && (groupTraffic || privateDm) && backcountryOutbox.heard(packet.from, now))
-        LOG_INFO("Backcountry heard %08x", packet.from);
+    if ((groupTraffic || privateDm) && backcountryOutbox.heard(packet.from, now)) {
+        LOG_INFO("Backcountry heard %08x (%u hops)", packet.from,
+                 packet.hop_start >= packet.hop_limit ? packet.hop_start - packet.hop_limit : 0);
+        if (backcountryModule)
+            backcountryModule->memberReturned();
+    }
 
-    if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP &&
-        routing && routing->which_variant == meshtastic_Routing_error_reason_tag &&
-        routing->error_reason == meshtastic_Routing_Error_NONE &&
+    if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP && routing &&
+        routing->which_variant == meshtastic_Routing_error_reason_tag && routing->error_reason == meshtastic_Routing_Error_NONE &&
         backcountryOutbox.acknowledge(packet.from, packet.decoded.request_id))
         LOG_INFO("Backcountry delivered %08x by ACK from %08x", packet.decoded.request_id, packet.from);
 }
@@ -156,10 +191,8 @@ void MeshService::pollBackcountry(uint32_t now)
         const concurrency::LockGuard lock(&backcountryMutex);
         refreshTripChannel(now);
         if (tripChannel.index >= 0) {
-            const bool canSend = airTime && router->getQueueStatus().free > 0 &&
-                                 airTime->isTxAllowedChannelUtil(true);
-            ready = backcountryOutbox.retry(now, retry, canSend,
-                                           [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
+            const bool canSend = airTime && router->getQueueStatus().free > 0 && airTime->isTxAllowedChannelUtil(true);
+            ready = backcountryOutbox.retry(now, retry, canSend, [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
             if (!ready && canSend && nodeInfoModule && static_cast<int32_t>(now - nextPresence) >= 0) {
                 // Check duty-cycle allowance on the beacon schedule, rather than logging on each loop iteration.
                 const bool allowed = airTime->isTxAllowedAirUtil();
@@ -371,14 +404,15 @@ void MeshService::handleToRadio(meshtastic_MeshPacket &p)
             p.want_ack = true;
             p.pki_encrypted = true;
             const auto result = backcountryOutbox.add(p, now);
-            if (result != BackcountryOutbox::Admission::Added) {
-                const bool full = result == BackcountryOutbox::Admission::Full;
-                if (full)
-                    LOG_WARN("Backcountry queue full, rejected %08x", p.id);
-                sendQueueStatusToPhone(router->getQueueStatus(), full ? ERRNO_UNKNOWN : ERRNO_OK, p.id);
+            if (result == BackcountryOutbox::Admission::Duplicate) {
+                sendQueueStatusToPhone(router->getQueueStatus(), ERRNO_OK, p.id);
                 return;
             }
-            LOG_INFO("Backcountry retained %08x to %08x", p.id, p.to);
+            if (result == BackcountryOutbox::Admission::Full)
+                // Still try it now; it just won't be held for a later retry.
+                LOG_WARN("Backcountry queue full, sending %08x without retry", p.id);
+            else
+                LOG_INFO("Backcountry retained %08x to %08x", p.id, p.to);
         }
     }
 #endif

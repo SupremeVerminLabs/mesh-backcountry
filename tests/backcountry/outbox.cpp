@@ -16,9 +16,10 @@ int main()
     assert(!queue.member(2));
     assert(!queue.heard(2, 0));
     assert(queue.discover(0, 0) == Discovery::Invalid);
-    for (uint32_t id = 2; id <= 5; ++id)
+    for (uint32_t id = 2; id < 2 + Queue::maxPeers; ++id)
         assert(queue.discover(id, 0) == Discovery::Joined);
-    assert(queue.discover(6, 1) == Discovery::Full);
+    assert(queue.discover(2 + Queue::maxPeers, 1) == Discovery::Full);
+    assert(queue.anyRecent(1));
     assert(queue.discover(5, 1) == Discovery::Known);
     Packet packet{};
     unsigned expired = 0;
@@ -26,7 +27,7 @@ int main()
         assert(id > 0);
         ++expired;
     };
-    assert(queue.member(5) && !queue.member(6) && !queue.member(0));
+    assert(queue.member(5) && !queue.member(2 + Queue::maxPeers) && !queue.member(0));
     assert(queue.add({1, 2}, 1) == Admission::Added);
     assert(queue.add({1, 2}, 2) == Admission::Duplicate);
     assert(!queue.acknowledge(3, 1));
