@@ -20,9 +20,9 @@ BackcountryModule *backcountryModule;
 namespace
 {
 constexpr uint32_t tickMs = 2000;
-constexpr uint32_t keepFixMs = 6UL * 60 * 60 * 1000;     // forget a member 6 hours after we last learned anything new
-constexpr uint32_t quickGapMs = 20000;                   // never send digests closer together than this
-constexpr uint32_t freshPositionSecs = 180;              // a position older than this is not shared as current
+constexpr uint32_t keepFixMs = 6UL * 60 * 60 * 1000; // forget a member 6 hours after we last learned anything new
+constexpr uint32_t quickGapMs = 20000;               // never send digests closer together than this
+constexpr uint32_t freshPositionSecs = 180;          // a position older than this is not shared as current
 constexpr long periodicMinMs = 90000, periodicMaxMs = 120000;
 constexpr long quickMinMs = 2000, quickMaxMs = 8000;
 

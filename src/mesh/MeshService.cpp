@@ -22,11 +22,11 @@
 #include <string>
 
 #if BACKCOUNTRY_POC
+#include "airtime.h"
 #include "backcountry/Outbox.h"
 #include "backcountry/TripChannel.h"
-#include "airtime.h"
-#include "modules/BackcountryModule.h"
 #include "concurrency/LockGuard.h"
+#include "modules/BackcountryModule.h"
 
 namespace
 {
@@ -78,8 +78,8 @@ void refreshTripChannel(uint32_t now)
 
 bool isRemoteLoRa(const meshtastic_MeshPacket &packet)
 {
-    return packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA &&
-           !packet.via_mqtt && packet.from != 0 && packet.from != nodeDB->getNodeNum() &&
+    return packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA && !packet.via_mqtt &&
+           packet.from != 0 && packet.from != nodeDB->getNodeNum() &&
            packet.which_payload_variant == meshtastic_MeshPacket_decoded_tag;
 }
 } // namespace
@@ -176,9 +176,8 @@ void MeshService::observeBackcountry(const meshtastic_MeshPacket &packet, const 
             backcountryModule->memberReturned();
     }
 
-    if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP &&
-        routing && routing->which_variant == meshtastic_Routing_error_reason_tag &&
-        routing->error_reason == meshtastic_Routing_Error_NONE &&
+    if (packet.to == nodeDB->getNodeNum() && packet.decoded.portnum == meshtastic_PortNum_ROUTING_APP && routing &&
+        routing->which_variant == meshtastic_Routing_error_reason_tag && routing->error_reason == meshtastic_Routing_Error_NONE &&
         backcountryOutbox.acknowledge(packet.from, packet.decoded.request_id))
         LOG_INFO("Backcountry delivered %08x by ACK from %08x", packet.decoded.request_id, packet.from);
 }
@@ -192,10 +191,8 @@ void MeshService::pollBackcountry(uint32_t now)
         const concurrency::LockGuard lock(&backcountryMutex);
         refreshTripChannel(now);
         if (tripChannel.index >= 0) {
-            const bool canSend = airTime && router->getQueueStatus().free > 0 &&
-                                 airTime->isTxAllowedChannelUtil(true);
-            ready = backcountryOutbox.retry(now, retry, canSend,
-                                           [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
+            const bool canSend = airTime && router->getQueueStatus().free > 0 && airTime->isTxAllowedChannelUtil(true);
+            ready = backcountryOutbox.retry(now, retry, canSend, [](uint32_t id) { LOG_INFO("Backcountry expired %08x", id); });
             if (!ready && canSend && nodeInfoModule && static_cast<int32_t>(now - nextPresence) >= 0) {
                 // Check duty-cycle allowance on the beacon schedule, rather than logging on each loop iteration.
                 const bool allowed = airTime->isTxAllowedAirUtil();
