@@ -10,6 +10,7 @@ template <typename Packet> class Outbox
     static constexpr uint32_t recentMs = 180000;
     static constexpr uint32_t lifetimeMs = 1800000;
     static constexpr unsigned capacity = 8;
+    static constexpr unsigned maxPeers = 12; // Twelve peers plus this radio.
     enum class Admission { Added, Duplicate, Full };
     enum class Discovery { Joined, Known, Full, Invalid };
 
@@ -52,6 +53,15 @@ template <typename Packet> class Outbox
                 entry.heard = true;
                 return newlyRecent;
             }
+        }
+        return false;
+    }
+
+    bool anyRecent(uint32_t now) const
+    {
+        for (const auto &entry : peers) {
+            if (entry.id != 0 && entry.heard && now - entry.last < recentMs)
+                return true;
         }
         return false;
     }
@@ -137,7 +147,7 @@ template <typename Packet> class Outbox
         return nullptr;
     }
 
-    Peer peers[4]{}; // Four peers plus this radio.
+    Peer peers[maxPeers]{};
     Slot slots[capacity]{};
     uint32_t lastRetry = 0;
 };

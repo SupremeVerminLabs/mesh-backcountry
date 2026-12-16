@@ -194,6 +194,8 @@ class MeshService
     int getBackcountryChannel();
     bool isBackcountryPeer(NodeNum id);
     void discoverBackcountry(const meshtastic_MeshPacket &packet, const meshtastic_User &user);
+    void enrollBackcountryPeer(NodeNum id);
+    bool anyBackcountryPeerRecent();
 #endif
 
   private:

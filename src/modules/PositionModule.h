@@ -64,6 +64,12 @@ class PositionModule : public ProtobufModule<meshtastic_Position>, private concu
     bool hasQualityTimesource();
     bool hasGPS();
     uint32_t lastSentReply = 0; // Last time we sent a position reply (used for reply throttling only)
+#if BACKCOUNTRY_POC
+    static constexpr uint32_t tripPositionIntervalMs = 60000;
+    uint32_t lastTripSend = 0;
+    void runTripPosition(uint32_t now);
+    void sendTripPosition(uint8_t channel, uint32_t channelPrecision);
+#endif
 
 #if USERPREFS_EVENT_MODE
     // In event mode we want to prevent excessive position broadcasts
