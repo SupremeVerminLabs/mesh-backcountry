@@ -3,9 +3,17 @@ name: Backcountry
 on:
   pull_request:
     branches: [backcountry-poc]
+    # Notes and docs don't change the firmware, so they don't need a new build.
+    paths-ignore: ["**.md", docs/**, LICENSE]
   push:
     branches: [backcountry-poc, backcountry-group-relay]
+    paths-ignore: ["**.md", docs/**, LICENSE]
   workflow_dispatch:
+
+# A newer push to a branch or pull request stops its older, unfinished run; runs on the default branch always finish.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 permissions:
   contents: read
@@ -43,7 +51,10 @@ jobs:
           key: pio-${{ matrix.env }}-${{ hashFiles('platformio.ini', 'variants/**/platformio.ini', 'arch/**/*.ini') }}
       - run: pip install platformio==6.1.19
       - run: pio run -e ${{ matrix.env }}
+      # One copy of each firmware build, kept for one day (there is no release for it).
+      # A full artifact store never fails the build.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
         with:
           name: ${{ matrix.env }}
           path: |
@@ -51,3 +62,4 @@ jobs:
             .pio/build/${{ matrix.env }}/firmware*.uf2
             .pio/build/${{ matrix.env }}/firmware*.hex
           if-no-files-found: error
+          retention-days: 1
